@@ -11,13 +11,13 @@ allowedEmails = __ALLOWED_EMAILS__;
 
 response = Map();
 // Drop the bot's own mention ("@BuildApk" contains "build") before looking for keywords
-text = message.toLowerCase().replaceAll("\\{@[^}]*\\}"," ").replaceAll("@buildapk"," ");
+text = message.toLowerCase().replaceAll("[{]@[^}]*[}]"," ").replaceAll("@buildapk"," ");
 firstName = ifnull(user.get("first_name"),"there");
 
 // 1. Only react to "apk" or "build"
 if(!(text.contains("apk") || text.contains("build")))
 {
-	response.put("text","Hi " + firstName + "! Mention me with *build* and I'll build an APK and share a Drive link here.\nDefault branch: `" + BUILD_BRANCH + "`. Another branch: `@BuildApk build feature/my-branch`");
+	response.put("text","Hi " + firstName + "! Mention me with *build* and I'll build an APK and share a Drive link here. Default branch: `" + BUILD_BRANCH + "`. Another branch: `@BuildApk build feature/my-branch`");
 	return response;
 }
 
@@ -58,10 +58,14 @@ try
 		detailed:true
 	];
 	code = resp.get("responseCode").toLong();
-	respBody = ifnull(resp.get("responseText"),"{}").toString().toMap();
-	if(respBody != null && respBody.get("branch") != null)
+	respText = ifnull(resp.get("responseText"),"").toString();
+	if(respText.contains("branch"))
 	{
-		BUILD_BRANCH = respBody.get("branch");
+		respBody = respText.toMap();
+		if(respBody.get("branch") != null)
+		{
+			BUILD_BRANCH = respBody.get("branch");
+		}
 	}
 }
 catch (e)
