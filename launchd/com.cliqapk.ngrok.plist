@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cliqapk.ngrok</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NGROK_BIN__</string>
+    <string>http</string>
+    <string>127.0.0.1:__PORT__</string>
+    <string>--url=https://__NGROK_DOMAIN__</string>
+    <string>--log=stdout</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>StandardOutPath</key><string>__DIR__/logs/ngrok.out.log</string>
+  <key>StandardErrorPath</key><string>__DIR__/logs/ngrok.err.log</string>
+</dict>
+</plist>

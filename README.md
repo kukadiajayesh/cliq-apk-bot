@@ -1,0 +1,74 @@
+# Cliq → local APK build bot (macOS, no GitHub Actions)
+
+```
+@bot build ─► Cliq Deluge handler ─HTTPS─► ngrok static domain ─► 127.0.0.1:5055 webhook_server.py
+                                                  (token check · one build at a time · replies 202)
+   build_and_send_cliq.sh:
+   check branch → pull → copy gitignored files → ./gradlew :android:mkb-app:assembleApkDebug
+   → rclone upload to Google Drive → post the link to Cliq   (any failure → ❌ alert in Cliq)
+```
+
+| File | Purpose |
+|---|---|
+| `config.env.example` | Settings template (copy to `config.env`, never commit it) |
+| `build_and_send_cliq.sh` | The build + upload + notify pipeline |
+| `webhook_server.py` | `POST /trigger-apk`, `GET /health` |
+| `deluge_bot_mention_handler.dg` | Paste into the Cliq bot's Mention Handler |
+| `install.sh` | `install` · `status` · `restart` · `uninstall` (launchd) |
+
+## 1. Create the build worktree
+```bash
+cd "/Users/harvi/Documents/Workspace/app-android 3"
+git fetch origin
+git worktree add -b apk-bot "../app-android 3-worktrees/apk-bot" origin/develop
+```
+If you use a different path or branch, update `PROJECT_DIR`, `GIT_BRANCH` and `GIT_PULL_BRANCH` in `config.env`.
+Before every build the bot switches to `GIT_BRANCH` and fast-forwards it from `origin/GIT_PULL_BRANCH`. It refuses to build if the worktree has uncommitted changes. Don't develop in this worktree.
+
+The gitignored files (`keystore.properties`, `local.properties`, the Amplify/AWS configs and the flavour `res/raw` folders) are copied in from your main checkout before each build (`SYNC_PATHS`).
+
+## 2. Google Drive (rclone)
+```bash
+brew install rclone
+rclone config
+```
+In the `rclone config` prompts:
+- choose **n** (new remote) and name it `gdrive`
+- set storage to **drive** and leave client_id/secret blank
+- choose scope **drive.file**, so rclone only sees files it created
+- answer the remaining prompts with the defaults and let the browser sign-in finish
+
+Then run `rclone mkdir gdrive:MKB-APK-Builds` and test with `rclone lsd gdrive:`.
+In Google Drive, **share the `MKB-APK-Builds` folder with your team**. The links posted in Cliq only open for people the folder is shared with. Set `DRIVE_PUBLIC_LINK="true"` if you'd rather have "anyone with the link" access. APKs older than `DRIVE_RETENTION` are moved to Drive trash.
+
+## 3. Cliq incoming webhook
+In the channel, go to **Connectors → Incoming Webhook** and generate a `zapikey`. Set `CLIQ_WEBHOOK_URL` to the full URL. Use `cliq.zoho.in` if your Zoho account is on the India data centre.
+
+## 4. Test the build on its own
+```bash
+cd ~/development/cliq-apk-bot && chmod +x *.sh
+REQUESTER_NAME="manual test" ./build_and_send_cliq.sh
+```
+
+## 5. ngrok + background services
+```bash
+brew install ngrok
+ngrok config add-authtoken <token>     # dashboard.ngrok.com
+```
+Claim a free static domain at **Domains** in the ngrok dashboard and put it in `NGROK_DOMAIN`. Then:
+```bash
+./install.sh            # venv + 2 LaunchAgents (webhook + ngrok) that start at login and restart on crash
+./install.sh status
+curl -i -X POST https://<NGROK_DOMAIN>/trigger-apk -H "X-Build-Token: <BUILD_TOKEN>" \
+     -H "Content-Type: application/json" -d '{"requester_name":"curl test"}'
+# 202 started · 409 already building · 401 wrong token
+```
+
+## 6. Cliq bot
+In Cliq, go to **Bots → your bot → Mention Handler** and paste `deluge_bot_mention_handler.dg`. Set `BUILD_TOKEN` (same value as in `config.env`), `TUNNEL_URL` and `allowedEmails`. Add the bot to the channel and type `@bot build`.
+
+## macOS gotchas
+- **Documents folder access:** the worktree and your main checkout are under `~/Documents`, which macOS protects. LaunchAgents can't read it without permission. Go to **System Settings → Privacy & Security → Full Disk Access** and add `/bin/bash` and `~/development/cliq-apk-bot/.venv/bin/python3` (press ⌘⇧. to see hidden folders in the file picker). Alternatively, put the worktree outside `~/Documents`, but `SYNC_FROM_DIR` still reads from there.
+- **SSH for git:** `origin` uses SSH, so your SSH key must work without a prompt. Use `ssh-add --apple-use-keychain ~/.ssh/id_ed25519` once.
+- **Sleep:** the Mac must be awake. Enable *Battery → Options → Prevent automatic sleeping on power adapter*.
+- **Logs:** builds write to `logs/build-*.log`, and the services write to `logs/webhook.*.log` and `logs/ngrok.*.log`.
