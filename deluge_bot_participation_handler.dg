@@ -1,0 +1,121 @@
+// Zoho Cliq → Bots & Tools → BuildApk → Edit Handlers → Participation Handler → Edit Code
+// Template: run `./install.sh deluge participation` to fill in the values from config.env
+// and copy the code to your clipboard. Never paste the real BUILD_TOKEN into this file.
+//
+// Starts a build when someone in a channel the bot belongs to mentions __MENTION_NAME__
+// together with a phrase like "send apk", "generate apk" or "build apk".
+// Needs the bot's "Listen to messages" channel-participation setting.
+
+TUNNEL_URL = "https://__NGROK_DOMAIN__/trigger-apk";
+BUILD_TOKEN = "__BUILD_TOKEN__";
+BUILD_BRANCH = "__BUILD_BRANCH__";
+MENTION_USER_ID = "__MENTION_USER_ID__";
+MENTION_NAME = "__MENTION_NAME__";
+PHRASES = {"send apk","generate apk","build apk","apk build","share apk","create apk","make apk","need apk","new apk"};
+allowedEmails = __ALLOWED_EMAILS__;
+
+response = Map();
+if(operation != "message_sent")
+{
+	return response;
+}
+msg = data.get("message");
+rawText = ifnull(msg.get("text"),"");
+text = rawText.toLowerCase();
+
+// 1. Must mention the owner (by user id in the mention markup, or by name)
+mentioned = rawText.contains(MENTION_USER_ID) || msg.toString().contains(MENTION_USER_ID) || text.contains(MENTION_NAME.toLowerCase());
+if(!mentioned)
+{
+	return response;
+}
+// Mentions of the bot itself are handled by the Mention Handler (avoid double builds)
+if(text.contains("buildapk"))
+{
+	return response;
+}
+// 2. Must contain one of the phrases
+matched = "";
+for each phrase in PHRASES
+{
+	if(matched == "" && text.contains(phrase))
+	{
+		matched = phrase;
+	}
+}
+if(matched == "")
+{
+	return response;
+}
+// 3. Optional allow-list
+requesterEmail = ifnull(user.get("email"),"");
+firstName = ifnull(user.get("first_name"),"there");
+if(allowedEmails.size() > 0 && !allowedEmails.contains(requesterEmail))
+{
+	return response;
+}
+// 4. Call the build Mac (branch, if any, is read from the text after the phrase)
+payload = Map();
+payload.put("requester_name",(ifnull(user.get("first_name"),"") + " " + ifnull(user.get("last_name"),"")).trim());
+payload.put("requester_email",requesterEmail);
+payload.put("requester_id",user.get("id"));
+payload.put("chat_id",chat.get("id"));
+payload.put("chat_title",chat.get("title"));
+payload.put("chat_type",ifnull(chat.get("type"),""));
+payload.put("channel_unique_name",ifnull(chat.get("channel_unique_name"),""));
+payload.put("message",rawText.subString(text.indexOf(matched)));
+payload.put("source","participation");
+
+hdrs = Map();
+hdrs.put("Content-Type","application/json");
+hdrs.put("X-Build-Token",BUILD_TOKEN);
+hdrs.put("ngrok-skip-browser-warning","true");
+
+code = 0;
+try 
+{
+	resp = invokeurl
+	[
+		url :TUNNEL_URL
+		type :POST
+		parameters:payload.toString()
+		headers:hdrs
+		detailed:true
+	];
+	code = resp.get("responseCode").toLong();
+	respText = ifnull(resp.get("responseText"),"").toString();
+	if(respText.contains("branch"))
+	{
+		respBody = respText.toMap();
+		if(respBody.get("branch") != null)
+		{
+			BUILD_BRANCH = respBody.get("branch");
+		}
+	}
+}
+catch (e)
+{
+	code = 0;
+}
+
+if(code == 202)
+{
+	response.put("text","🚀 Building `" + BUILD_BRANCH + "` for " + firstName + ". The Google Drive link will be posted here when the APK is ready.");
+}
+else if(code == 409)
+{
+	response.put("text","⏳ A build is already running. Please ask again when its link is posted.");
+}
+else if(code == 400)
+{
+	response.put("text","🤔 That doesn't look like a valid branch name.");
+}
+else if(code != 0)
+{
+	response.put("text","🔒 The build Mac rejected this request (" + code + ").");
+}
+else
+{
+	response.put("text","⚠️ Couldn't reach the build Mac. Is it awake, and are the webhook + ngrok services running?");
+}
+return response;

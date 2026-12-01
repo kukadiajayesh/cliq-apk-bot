@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh — set up venv + launchd agents.   Usage: ./install.sh [install|uninstall|status|restart|deluge]
+# install.sh — set up venv + launchd agents.   Usage: ./install.sh [install|uninstall|status|restart|deluge [mention|participation]]
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
@@ -9,7 +9,7 @@ DOMAIN_ID="gui/$(id -u)"
 unload() { for l in $LABELS; do launchctl bootout "$DOMAIN_ID/$l" 2>/dev/null || true; done; }
 
 render_deluge() {   # fill the Deluge template from config.env (token never stored in the template)
-  python3 - "$DIR/config.env" "$DIR/deluge_bot_mention_handler.dg" <<'PY'
+  python3 - "$DIR/config.env" "$1" <<'PY'
 import shlex, sys
 cfg = {}
 for line in open(sys.argv[1]):
@@ -26,8 +26,14 @@ allowed = "{" + ",".join('"%s"' % e for e in emails) + "}" if emails else "List(
 out = open(sys.argv[2]).read()
 for key, val in {"__BUILD_TOKEN__": tok, "__NGROK_DOMAIN__": cfg.get("NGROK_DOMAIN", ""),
                  "__BUILD_BRANCH__": cfg.get("GIT_BRANCH", ""), "__GRADLE_TASK__": cfg.get("GRADLE_TASK", ""),
-                 "__ALLOWED_EMAILS__": allowed}.items():
+                 "__ALLOWED_EMAILS__": allowed,
+                 "__MENTION_USER_ID__": cfg.get("MENTION_USER_ID", ""),
+                 "__MENTION_NAME__": cfg.get("MENTION_NAME", "")}.items():
     out = out.replace(key, val)
+if "__" in out.split("response = Map();")[0].replace("__init__", ""):
+    left = [l for l in out.splitlines() if "= \"__" in l or "= __" in l]
+    if left:
+        sys.exit("Unfilled placeholders (set them in config.env): " + "; ".join(left))
 sys.stdout.write(out)
 PY
 }
@@ -35,12 +41,17 @@ PY
 case "${1:-install}" in
   deluge)
     [ -f "$DIR/config.env" ] || { echo "Create config.env first"; exit 1; }
+    case "${2:-mention}" in
+      mention)       TPL="$DIR/deluge_bot_mention_handler.dg";       HANDLER="Mention Handler" ;;
+      participation) TPL="$DIR/deluge_bot_participation_handler.dg"; HANDLER="Participation Handler" ;;
+      *) echo "Usage: ./install.sh deluge [mention|participation]"; exit 1 ;;
+    esac
     if command -v pbcopy >/dev/null; then
-      render_deluge | pbcopy
-      echo "Bot code (with your BUILD_TOKEN from config.env) copied to the clipboard."
-      echo "Paste it into Cliq: Bots & Tools -> BuildApk -> Edit Handlers -> Mention Handler -> Edit Code, then Save."
+      render_deluge "$TPL" | pbcopy
+      echo "$HANDLER code (with your BUILD_TOKEN from config.env) copied to the clipboard."
+      echo "Paste it into Cliq: Bots & Tools -> BuildApk -> Edit Handlers -> $HANDLER -> Edit Code, then Save."
     else
-      render_deluge
+      render_deluge "$TPL"
     fi
     exit 0 ;;
   uninstall)

@@ -13,6 +13,7 @@
 | `config.env.example` | Settings template (copy to `config.env`, never commit it) |
 | `build_and_send_cliq.sh` | The build + upload + notify pipeline |
 | `webhook_server.py` | `POST /trigger-apk`, `GET /health` |
+| `deluge_bot_participation_handler.dg` | Template for the Participation Handler: builds when someone mentions `MENTION_NAME` with “send/generate/build apk” |
 | `deluge_bot_mention_handler.dg` | Template for the Cliq bot's Mention Handler (no secrets; `./install.sh deluge` fills it) |
 | `setup_worktree.sh` | Creates the bot-only worktree and copies the AWS/keystore files |
 | `install.sh` | `install` · `status` · `restart` · `uninstall` (launchd) · `deluge` (copy filled-in bot code) |
@@ -63,6 +64,8 @@ curl -i -X POST https://<NGROK_DOMAIN>/trigger-apk -H "X-Build-Token: <BUILD_TOK
 
 ## 6. Cliq bot
 Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMAIN`, `GIT_BRANCH` and `ALLOWED_EMAILS` from `config.env` and copies the result to your clipboard. In Cliq, go to **Bots & Tools → your bot → Edit Handlers → Mention Handler → Edit Code**, paste and save. The token only ever lives in `config.env` (and in Cliq). Add the bot to each channel and type `@BuildApk build`.
+
+**Mentioning a person instead of the bot:** with the Participation Handler, `@Jayesh K send apk` (or *generate apk*, *build apk*, *share apk*…) in any channel the bot belongs to starts a build too; a branch can follow the phrase (`@Jayesh K build apk for develop`). Setup: in **Edit Bot → Channel participation**, tick **Listen to messages** (and **Send messages**), save; set `MENTION_USER_ID` (Cliq profile → User Id) and `MENTION_NAME` in `config.env`; run `./install.sh deluge participation` and paste into **Edit Handlers → Participation Handler → Edit Code**.
 
 **Choosing a branch:** `@BuildApk build` builds `GIT_BRANCH` (the default). `@BuildApk build feature/login-fix` builds that branch, as long as it exists on `origin`. The ✅/❌ message names the branch and commit.
 

@@ -151,7 +151,7 @@ def trigger_apk():
         LOCKFILE.write_text(json.dumps({"pid": proc.pid, "build_id": build_id,
                                         "requester": name, "started": time.time()}))
     threading.Thread(target=_reap, args=(proc, build_id), daemon=True).start()
-    print(f"202 build {build_id} of {branch} for {name} in {chat_title or chat_id or 'default channel'}", flush=True)
+    print(f"202 build {build_id} of {branch} for {name} via {_clean(body.get('source'),20) or 'mention'} in {chat_title or chat_id or 'default channel'}", flush=True)
     return jsonify(status="accepted", build_id=build_id, branch=branch), 202
 
 
