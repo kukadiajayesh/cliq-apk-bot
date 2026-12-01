@@ -3,7 +3,7 @@
 // and copy the code to your clipboard. Never paste the real BUILD_TOKEN into this file.
 //
 // Starts a build when someone in a channel the bot belongs to mentions __MENTION_NAME__
-// together with a phrase like "send apk", "generate apk" or "build apk".
+// together with a phrase like "do new apk", "send apk", "generate apk" or "build apk".
 // Needs the bot's "Listen to messages" channel-participation setting.
 
 TUNNEL_URL = "https://__NGROK_DOMAIN__/trigger-apk";
@@ -11,7 +11,7 @@ BUILD_TOKEN = "__BUILD_TOKEN__";
 BUILD_BRANCH = "__BUILD_BRANCH__";
 MENTION_USER_ID = "__MENTION_USER_ID__";
 MENTION_NAME = "__MENTION_NAME__";
-PHRASES = {"send apk","generate apk","build apk","apk build","share apk","create apk","make apk","need apk","new apk"};
+PHRASES = {"do new apk","send apk","generate apk","build apk","apk build","share apk","create apk","make apk","need apk","new apk"};
 allowedEmails = __ALLOWED_EMAILS__;
 
 response = Map();

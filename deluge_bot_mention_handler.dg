@@ -17,7 +17,7 @@ firstName = ifnull(user.get("first_name"),"there");
 // 1. Only react to "apk" or "build"
 if(!(text.contains("apk") || text.contains("build")))
 {
-	response.put("text","Hi " + firstName + "! Mention me with *build* and I'll build an APK and share a Drive link here. Default branch: `" + BUILD_BRANCH + "`. Another branch: `@BuildApk build feature/my-branch`");
+	response.put("text","Hi " + firstName + "! Mention me with *do new APK* (or *build*) and I'll build an APK and share a Drive link here. Default branch: `" + BUILD_BRANCH + "`. Another branch: `@BuildApk do new APK feature/my-branch`");
 	return response;
 }
 
