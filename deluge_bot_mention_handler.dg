@@ -1,12 +1,13 @@
 // Zoho Cliq → Bots & Tools → Bots → <your bot> → Mention Handler → Edit code
-// Generated from ~/development/cliq-apk-bot/config.env
-// Builds :android:mkb-app:assembleApkDebug from improvement/2.0.6 and posts a Google Drive link.
+// Template: run `./install.sh deluge` to fill in the values from config.env and copy the code to your clipboard.
+// Never paste the real BUILD_TOKEN into this file or commit it.
+// Builds __GRADLE_TASK__ from __BUILD_BRANCH__ and posts a Google Drive link.
 
-TUNNEL_URL = "https://YOUR-NGROK-DOMAIN/trigger-apk";
-BUILD_TOKEN = "PASTE_BUILD_TOKEN_FROM_config.env";
-BUILD_BRANCH = "improvement/2.0.6";
+TUNNEL_URL = "https://__NGROK_DOMAIN__/trigger-apk";
+BUILD_TOKEN = "__BUILD_TOKEN__";
+BUILD_BRANCH = "__BUILD_BRANCH__";
 // Empty list = everyone in the channel can trigger. Add emails to restrict, e.g. {"a@x.com","b@x.com"}
-allowedEmails = List();
+allowedEmails = __ALLOWED_EMAILS__;
 
 response = Map();
 text = message.toLowerCase();

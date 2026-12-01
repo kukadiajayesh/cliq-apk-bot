@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh — set up venv + launchd agents.   Usage: ./install.sh [install|uninstall|status|restart]
+# install.sh — set up venv + launchd agents.   Usage: ./install.sh [install|uninstall|status|restart|deluge]
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
@@ -8,7 +8,41 @@ DOMAIN_ID="gui/$(id -u)"
 
 unload() { for l in $LABELS; do launchctl bootout "$DOMAIN_ID/$l" 2>/dev/null || true; done; }
 
+render_deluge() {   # fill the Deluge template from config.env (token never stored in the template)
+  python3 - "$DIR/config.env" "$DIR/deluge_bot_mention_handler.dg" <<'PY'
+import shlex, sys
+cfg = {}
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if line and not line.startswith("#") and "=" in line:
+        k, v = line.split("=", 1)
+        parts = shlex.split(v, comments=True)
+        cfg[k.strip()] = parts[0] if parts else ""
+tok = cfg.get("BUILD_TOKEN", "")
+if len(tok) < 32:
+    sys.exit("BUILD_TOKEN missing in config.env")
+emails = [e.strip() for e in cfg.get("ALLOWED_EMAILS", "").split(",") if e.strip()]
+allowed = "{" + ",".join('"%s"' % e for e in emails) + "}" if emails else "List()"
+out = open(sys.argv[2]).read()
+for key, val in {"__BUILD_TOKEN__": tok, "__NGROK_DOMAIN__": cfg.get("NGROK_DOMAIN", ""),
+                 "__BUILD_BRANCH__": cfg.get("GIT_BRANCH", ""), "__GRADLE_TASK__": cfg.get("GRADLE_TASK", ""),
+                 "__ALLOWED_EMAILS__": allowed}.items():
+    out = out.replace(key, val)
+sys.stdout.write(out)
+PY
+}
+
 case "${1:-install}" in
+  deluge)
+    [ -f "$DIR/config.env" ] || { echo "Create config.env first"; exit 1; }
+    if command -v pbcopy >/dev/null; then
+      render_deluge | pbcopy
+      echo "Bot code (with your BUILD_TOKEN from config.env) copied to the clipboard."
+      echo "Paste it into Cliq: Bots & Tools -> BuildApk -> Edit Handlers -> Mention Handler -> Edit Code, then Save."
+    else
+      render_deluge
+    fi
+    exit 0 ;;
   uninstall)
     unload; for l in $LABELS; do rm -f "$AGENTS/$l.plist"; done
     echo "Removed launchd agents."; exit 0 ;;

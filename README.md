@@ -13,8 +13,8 @@
 | `config.env.example` | Settings template (copy to `config.env`, never commit it) |
 | `build_and_send_cliq.sh` | The build + upload + notify pipeline |
 | `webhook_server.py` | `POST /trigger-apk`, `GET /health` |
-| `deluge_bot_mention_handler.dg` | Paste into the Cliq bot's Mention Handler |
-| `install.sh` | `install` · `status` · `restart` · `uninstall` (launchd) |
+| `deluge_bot_mention_handler.dg` | Template for the Cliq bot's Mention Handler (no secrets; `./install.sh deluge` fills it) |
+| `install.sh` | `install` · `status` · `restart` · `uninstall` (launchd) · `deluge` (copy filled-in bot code) |
 
 ## 1. Create the build worktree
 ```bash
@@ -65,7 +65,7 @@ curl -i -X POST https://<NGROK_DOMAIN>/trigger-apk -H "X-Build-Token: <BUILD_TOK
 ```
 
 ## 6. Cliq bot
-In Cliq, go to **Bots → your bot → Mention Handler** and paste `deluge_bot_mention_handler.dg`. Set `BUILD_TOKEN` (same value as in `config.env`), `TUNNEL_URL` and `allowedEmails`. Add the bot to the channel and type `@bot build`.
+Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMAIN`, `GIT_BRANCH` and `ALLOWED_EMAILS` from `config.env` and copies the result to your clipboard. In Cliq, go to **Bots & Tools → your bot → Edit Handlers → Mention Handler → Edit Code**, paste and save. The token only ever lives in `config.env` (and in Cliq). Add the bot to each channel and type `@BuildApk build`.
 
 ## macOS gotchas
 - **Documents folder access:** the worktree and your main checkout are under `~/Documents`, which macOS protects. LaunchAgents can't read it without permission. Go to **System Settings → Privacy & Security → Full Disk Access** and add `/bin/bash` and `~/development/cliq-apk-bot/.venv/bin/python3` (press ⌘⇧. to see hidden folders in the file picker). Alternatively, put the worktree outside `~/Documents`, but `SYNC_FROM_DIR` still reads from there.
