@@ -2,7 +2,7 @@
 
 ```
 @bot build ─► Cliq Deluge handler ─HTTPS─► ngrok static domain ─► 127.0.0.1:5055 webhook_server.py
-                                                  (token check · one build at a time · replies 202)
+                                                  (token check · queue, one build at a time · replies 202)
    build_and_send_cliq.sh:
    check branch → pull → copy gitignored files → ./gradlew :android:mkb-app:assembleApkDebug
    → rclone upload to Google Drive → post the link to Cliq   (any failure → ❌ alert in Cliq)
@@ -67,6 +67,8 @@ curl -i -X POST https://<NGROK_DOMAIN>/trigger-apk -H "X-Build-Token: <BUILD_TOK
 Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMAIN`, `GIT_BRANCH` and `ALLOWED_EMAILS` from `config.env` and copies the result to your clipboard. In Cliq, go to **Bots & Tools → your bot → Edit Handlers → Mention Handler → Edit Code**, paste and save. The token only ever lives in `config.env` (and in Cliq). Add the bot to each channel and type `@BuildApk build`.
 
 **Mentioning a person instead of the bot:** with the Participation Handler, `@Jayesh K send apk` (or *generate apk*, *build apk*, *share apk*…) in any channel the bot belongs to starts a build too; a branch can follow the phrase (`@Jayesh K build apk for develop`). Setup: in **Edit Bot → Channel participation**, tick **Listen to messages** (and **Send messages**), save; set `MENTION_USER_ID` (Cliq profile → User Id) and `MENTION_NAME` in `config.env`; run `./install.sh deluge participation` and paste into **Edit Handlers → Participation Handler → Edit Code**.
+
+**Queue:** while a build is running, new requests wait in line (up to 10) and run one after another. The bot replies 📋 with the number of builds ahead, posts ▶️ in the channel when a queued build starts, then the ✅ link. Asking again for the same branch in the same channel while it's waiting doesn't add a duplicate. The queue survives `./install.sh restart` (`.state/queue.json`); `/health` lists it.
 
 **Choosing a branch:** `@BuildApk build` builds `GIT_BRANCH` (the default). `@BuildApk build feature/login-fix` builds that branch, as long as it exists on `origin`. The ✅/❌ message names the branch and commit.
 

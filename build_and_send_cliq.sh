@@ -60,6 +60,10 @@ Full log on build Mac: $LOG_FILE"
 }
 trap on_error ERR
 
+if [ -n "${WAS_QUEUED:-}" ]; then
+  post_message "▶️ Starting the queued build of \`$BRANCH\` requested by $REQUESTER_NAME. The Drive link follows when it's ready."
+fi
+
 # ---------- 1. Check out the requested branch (bot-only worktree) ----------
 STEP="branch check"
 cd "$PROJECT_DIR"

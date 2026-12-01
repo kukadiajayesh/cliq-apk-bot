@@ -47,6 +47,7 @@ hdrs.put("X-Build-Token",BUILD_TOKEN);
 hdrs.put("ngrok-skip-browser-warning","true");
 
 code = 0;
+queuePos = 0;
 try 
 {
 	resp = invokeurl
@@ -66,6 +67,10 @@ try
 		{
 			BUILD_BRANCH = respBody.get("branch");
 		}
+		if(respBody.get("position") != null)
+		{
+			queuePos = respBody.get("position").toLong();
+		}
 	}
 }
 catch (e)
@@ -74,7 +79,15 @@ catch (e)
 }
 
 // 4. Reply in the channel
-if(code == 202)
+if(code == 202 && queuePos > 0)
+{
+	response.put("text","📋 Queued `" + BUILD_BRANCH + "` for " + firstName + " (" + queuePos + " ahead of it). I'll post here when it starts and when the Drive link is ready.");
+}
+else if(code == 429)
+{
+	response.put("text","🚦 The build queue is full. Please try again later.");
+}
+else if(code == 202)
 {
 	response.put("text","🚀 Building `" + BUILD_BRANCH + "` for " + firstName + ". The Google Drive link will be posted here when the APK is ready (usually a few minutes).");
 }

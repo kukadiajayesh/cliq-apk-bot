@@ -3,8 +3,9 @@
 
 - Binds to 127.0.0.1 only (ngrok forwards to it).
 - Requires header X-Build-Token matching BUILD_TOKEN (constant-time compare).
-- One build at a time: a PID lockfile; a second trigger gets HTTP 409.
-- Returns 202 immediately; the build reports to Cliq by itself.
+- One build at a time. Further requests wait in a FIFO queue (persisted in
+  .state/queue.json, so a restart keeps them) and run one after another.
+- Returns 202 immediately with the queue position; the build reports to Cliq by itself.
 """
 import hmac
 import json
@@ -24,6 +25,8 @@ CONFIG_FILE = Path(os.environ.get("CONFIG_FILE", BASE / "config.env"))
 SCRIPT = BASE / "build_and_send_cliq.sh"
 STATE = BASE / ".state"
 LOCKFILE = STATE / "build.lock"
+QUEUEFILE = STATE / "queue.json"
+MAX_QUEUE = 10
 STATE.mkdir(mode=0o700, exist_ok=True)
 
 
@@ -66,7 +69,6 @@ def parse_branch(message: str) -> str:
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # small JSON only
-_guard = threading.Lock()
 
 
 def _pid_alive(pid: int) -> bool:
@@ -97,11 +99,83 @@ def _clean(s, limit=120):
     return "".join(ch for ch in str(s or "") if ch.isprintable())[:limit]
 
 
-def _reap(proc: subprocess.Popen, build_id: str):
+# ---------------- build queue ----------------
+_queue_cv = threading.Condition()
+_queue = []          # list of job dicts, oldest first
+_current = None      # job dict being built, or None
+
+
+def _save_queue():
+    tmp = QUEUEFILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(_queue))
+    os.replace(tmp, QUEUEFILE)
+
+
+def _load_queue():
+    global _queue
+    try:
+        _queue = [j for j in json.loads(QUEUEFILE.read_text()) if isinstance(j, dict)][:MAX_QUEUE]
+    except (OSError, ValueError):
+        _queue = []
+
+
+def _run_job(job):
+    env = dict(os.environ, REQUESTER_NAME=job["name"], REQUESTER_EMAIL=job["email"],
+               REQUESTED_BRANCH=job["requested"], REPLY_CHAT_ID=job["chat_id"],
+               REPLY_CHAT_TITLE=job["chat_title"], REPLY_CHANNEL=job["channel"],
+               BUILD_ID=job["build_id"], WAS_QUEUED="1" if job.get("waited") else "",
+               CONFIG_FILE=str(CONFIG_FILE))
+    proc = subprocess.Popen(
+        ["/bin/bash", str(SCRIPT)], cwd=str(BASE), env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True,
+    )
+    LOCKFILE.write_text(json.dumps({"pid": proc.pid, "build_id": job["build_id"],
+                                    "branch": job["branch"], "requester": job["name"],
+                                    "started": time.time()}))
+    print(f"start build {job['build_id']} of {job['branch']} for {job['name']}", flush=True)
     proc.wait()
-    with _guard:
-        LOCKFILE.unlink(missing_ok=True)
-    app.logger.info("build %s finished with exit %s", build_id, proc.returncode)
+    LOCKFILE.unlink(missing_ok=True)
+    print(f"end build {job['build_id']} exit {proc.returncode}", flush=True)
+
+
+def _worker():
+    global _current
+    while True:
+        # A build started before a server restart may still be running: wait for it
+        while running_build():
+            time.sleep(5)
+        with _queue_cv:
+            while not _queue:
+                _queue_cv.wait()
+            _current = _queue.pop(0)
+            _save_queue()
+        try:
+            _run_job(_current)
+        except Exception as exc:  # never let the worker die
+            print(f"build {_current.get('build_id')} crashed: {exc!r}", flush=True)
+            LOCKFILE.unlink(missing_ok=True)
+        finally:
+            with _queue_cv:
+                _current = None
+
+
+def enqueue(job):
+    """Add a job; returns (position, job). position 0 = starts now.
+    The same branch requested again for the same channel while it is still
+    waiting is not queued twice."""
+    with _queue_cv:
+        busy = _current is not None or running_build() is not None
+        for i, j in enumerate(_queue):
+            if j["branch"] == job["branch"] and j["channel"] == job["channel"] and j["chat_id"] == job["chat_id"]:
+                return i + (1 if busy else 0), j
+        if len(_queue) >= MAX_QUEUE:
+            return -1, None
+        job["waited"] = busy or bool(_queue)
+        _queue.append(job)
+        _save_queue()
+        _queue_cv.notify()
+        return len(_queue) - 1 + (1 if busy else 0), job
 
 
 @app.post("/trigger-apk")
@@ -133,37 +207,35 @@ def trigger_apk():
     if ALLOWED and email not in ALLOWED:
         return jsonify(error="requester not allowed"), 403
 
-    with _guard:
-        active = running_build()
-        if active:
-            return jsonify(status="busy", build_id=active[1], branch=branch,
-                           message="A build is already running"), 409
-
-        build_id = time.strftime("%Y%m%d-%H%M%S")
-        env = dict(os.environ, REQUESTER_NAME=name, REQUESTER_EMAIL=email,
-                   REQUESTED_BRANCH=requested, REPLY_CHAT_ID=chat_id, REPLY_CHAT_TITLE=chat_title, REPLY_CHANNEL=channel_name,
-                   BUILD_ID=build_id, CONFIG_FILE=str(CONFIG_FILE))
-        proc = subprocess.Popen(
-            ["/bin/bash", str(SCRIPT)], cwd=str(BASE), env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, close_fds=True,
-        )
-        LOCKFILE.write_text(json.dumps({"pid": proc.pid, "build_id": build_id,
-                                        "requester": name, "started": time.time()}))
-    threading.Thread(target=_reap, args=(proc, build_id), daemon=True).start()
-    print(f"202 build {build_id} of {branch} for {name} via {_clean(body.get('source'),20) or 'mention'} in {chat_title or chat_id or 'default channel'}", flush=True)
-    return jsonify(status="accepted", build_id=build_id, branch=branch), 202
+    job = {"build_id": time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time()*1000)%1000:03d}",
+           "branch": branch, "requested": requested, "name": name, "email": email,
+           "chat_id": chat_id, "chat_title": chat_title, "channel": channel_name,
+           "queued_at": time.time()}
+    position, job = enqueue(job)
+    if position < 0:
+        return jsonify(status="queue_full", branch=branch,
+                       message=f"{MAX_QUEUE} builds are already waiting"), 429
+    print(f"202 build {job['build_id']} of {branch} for {name} via "
+          f"{_clean(body.get('source'),20) or 'mention'} in {chat_title or chat_id or 'default channel'}"
+          f" — position {position}", flush=True)
+    return jsonify(status="accepted" if position == 0 else "queued",
+                   build_id=job["build_id"], branch=branch, position=position), 202
 
 
 @app.get("/health")
 def health():
     active = running_build()
-    return jsonify(ok=True, building=bool(active), build_id=active[1] if active else None)
+    with _queue_cv:
+        waiting = [{"branch": j["branch"], "requester": j["name"]} for j in _queue]
+    return jsonify(ok=True, building=bool(active), build_id=active[1] if active else None,
+                   queue=waiting)
 
 
 if __name__ == "__main__":
     from waitress import serve
     host = CFG.get("LISTEN_HOST", "127.0.0.1")
     port = int(CFG.get("LISTEN_PORT", "5055"))
-    print(f"Listening on http://{host}:{port}", flush=True)
+    _load_queue()
+    threading.Thread(target=_worker, daemon=True).start()
+    print(f"Listening on http://{host}:{port} ({len(_queue)} queued build(s) restored)", flush=True)
     serve(app, host=host, port=port, threads=4)
