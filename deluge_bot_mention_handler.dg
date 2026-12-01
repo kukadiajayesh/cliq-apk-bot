@@ -86,6 +86,10 @@ else if(code == 400)
 {
 	response.put("text","🤔 That doesn't look like a valid branch name. Try `@BuildApk build feature/my-branch`.");
 }
+else if(code == 502 || code == 503 || code == 504)
+{
+	response.put("text","😴 The build Mac is asleep or offline (code " + code + "). Ask again once it is awake and on the charger.");
+}
 else if(code == 401 || code == 403)
 {
 	response.put("text","🔒 The build Mac rejected this request (" + code + "). Check BUILD_TOKEN / allowed emails.");

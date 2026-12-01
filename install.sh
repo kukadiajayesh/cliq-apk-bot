@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh — set up venv + launchd agents.   Usage: ./install.sh [install|uninstall|status|restart|deluge [mention|participation]]
+# install.sh — set up venv + launchd agents.   Usage: ./install.sh [install|uninstall|status|restart|deluge [mention|participation]] | sudo ./install.sh [keepawake|keepawake-off]
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
@@ -38,7 +38,30 @@ sys.stdout.write(out)
 PY
 }
 
+KA_DIR="/Library/Application Support/cliq-apk-bot"
+KA_PLIST="/Library/LaunchDaemons/com.cliqapk.keepawake.plist"
+
 case "${1:-install}" in
+  keepawake)   # root daemon: stay awake with the lid closed, but only on AC power
+    [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo ./install.sh keepawake"; exit 1; }
+    # Root runs a root-owned copy, never the user-writable one in this folder
+    mkdir -p "$KA_DIR"
+    install -o root -g wheel -m 755 "$DIR/keepawake.sh" "$KA_DIR/keepawake.sh"
+    install -o root -g wheel -m 644 "$DIR/launchd/com.cliqapk.keepawake.plist" "$KA_PLIST"
+    plutil -lint "$KA_PLIST" >/dev/null
+    launchctl bootout system/com.cliqapk.keepawake 2>/dev/null || true
+    launchctl bootstrap system "$KA_PLIST"
+    sleep 2
+    echo "Keep-awake installed. Power: $(pmset -g ps | head -n 1 | sed "s/Now drawing from //; s/'//g")  SleepDisabled: $(pmset -g | awk '/SleepDisabled/ {print $2}')"
+    echo "Log: /Library/Logs/cliq-apk-keepawake.log"
+    exit 0 ;;
+  keepawake-off)
+    [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo ./install.sh keepawake-off"; exit 1; }
+    launchctl bootout system/com.cliqapk.keepawake 2>/dev/null || true
+    rm -f "$KA_PLIST"; rm -rf "$KA_DIR"
+    pmset -a disablesleep 0
+    echo "Keep-awake removed; normal sleep restored."
+    exit 0 ;;
   deluge)
     [ -f "$DIR/config.env" ] || { echo "Create config.env first"; exit 1; }
     case "${2:-mention}" in
@@ -59,6 +82,7 @@ case "${1:-install}" in
     echo "Removed launchd agents."; exit 0 ;;
   status)
     for l in $LABELS; do launchctl print "$DOMAIN_ID/$l" 2>/dev/null | grep -E '^\s*(state|pid|last exit code)' | sed "s/^/$l: /" || echo "$l: not loaded"; done
+    echo "keep-awake: $(launchctl print system/com.cliqapk.keepawake >/dev/null 2>&1 && echo installed || echo 'not installed') · SleepDisabled=$(pmset -g | awk '/SleepDisabled/ {print $2}')"
     curl -s "http://127.0.0.1:$(grep '^LISTEN_PORT=' "$DIR/config.env" | cut -d'"' -f2)/health"; echo; exit 0 ;;
   restart)
     for l in $LABELS; do launchctl kickstart -k "$DOMAIN_ID/$l"; done; echo "Restarted."; exit 0 ;;

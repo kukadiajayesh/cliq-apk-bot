@@ -16,6 +16,7 @@
 | `deluge_bot_participation_handler.dg` | Template for the Participation Handler: builds when someone mentions `MENTION_NAME` with “send/generate/build apk” |
 | `deluge_bot_mention_handler.dg` | Template for the Cliq bot's Mention Handler (no secrets; `./install.sh deluge` fills it) |
 | `setup_worktree.sh` | Creates the bot-only worktree and copies the AWS/keystore files |
+| `keepawake.sh` | Root helper: stay awake with the lid closed only while on AC power |
 | `install.sh` | `install` · `status` · `restart` · `uninstall` (launchd) · `deluge` (copy filled-in bot code) |
 
 ## 1. Create the build worktree
@@ -72,5 +73,10 @@ Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMA
 ## macOS gotchas
 - **Documents folder access:** the worktree and your main checkout are under `~/Documents`, which macOS protects. LaunchAgents can't read it without permission. Go to **System Settings → Privacy & Security → Full Disk Access** and add `/bin/bash` and `~/development/cliq-apk-bot/.venv/bin/python3` (press ⌘⇧. to see hidden folders in the file picker). Alternatively, put the worktree outside `~/Documents`, but `SYNC_FROM_DIR` still reads from there.
 - **SSH for git:** `origin` uses SSH, so your SSH key must work without a prompt. Use `ssh-add --apple-use-keychain ~/.ssh/id_ed25519` once.
-- **Sleep:** the Mac must be awake. Enable *Battery → Options → Prevent automatic sleeping on power adapter*.
+- **Sleep / lid closed:** a sleeping Mac can't build, and the bot replies 😴 (ngrok answers 503). Install the keep-awake helper once:
+  ```bash
+  sudo ./install.sh keepawake       # awake with the lid closed while charging; normal sleep on battery
+  sudo ./install.sh keepawake-off   # remove it and restore normal sleep
+  ```
+  It checks the power source every 30 s and toggles `pmset disablesleep`. Changes are logged to `/Library/Logs/cliq-apk-keepawake.log`. Root runs a root-owned copy in `/Library/Application Support/cliq-apk-bot/`, so re-run `sudo ./install.sh keepawake` after editing `keepawake.sh`.
 - **Logs:** builds write to `logs/build-*.log`, and the services write to `logs/webhook.*.log` and `logs/ngrok.*.log`.
