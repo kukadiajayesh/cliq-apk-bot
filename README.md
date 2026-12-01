@@ -14,18 +14,15 @@
 | `build_and_send_cliq.sh` | The build + upload + notify pipeline |
 | `webhook_server.py` | `POST /trigger-apk`, `GET /health` |
 | `deluge_bot_mention_handler.dg` | Template for the Cliq bot's Mention Handler (no secrets; `./install.sh deluge` fills it) |
+| `setup_worktree.sh` | Creates the bot-only worktree and copies the AWS/keystore files |
 | `install.sh` | `install` · `status` · `restart` · `uninstall` (launchd) · `deluge` (copy filled-in bot code) |
 
 ## 1. Create the build worktree
+The bot builds in its own worktree and switches it to whatever branch is requested, so your working checkouts are never touched.
 ```bash
-cd "/Users/harvi/Documents/Workspace/app-android 3"
-git fetch origin
-git worktree add -b apk-bot "../app-android 3-worktrees/apk-bot" origin/develop
+cd ~/development/cliq-apk-bot && ./setup_worktree.sh
 ```
-If you use a different path or branch, update `PROJECT_DIR`, `GIT_BRANCH` and `GIT_PULL_BRANCH` in `config.env`.
-Before every build the bot switches to `GIT_BRANCH` and fast-forwards it from `origin/GIT_PULL_BRANCH`. It refuses to build if the worktree has uncommitted changes. Don't develop in this worktree.
-
-The gitignored files (`keystore.properties`, `local.properties`, the Amplify/AWS configs and the flavour `res/raw` folders) are copied in from your main checkout before each build (`SYNC_PATHS`).
+It creates `PROJECT_DIR` (detached at `origin/GIT_BRANCH`), marks it as the bot's, and copies the gitignored build inputs listed in `SYNC_PATHS` from your main checkout (`SYNC_FROM_DIR`): `keystore.properties`, `local.properties` and all six Amplify/AWS config files. The build re-copies them before every build and stops with an error if any is missing. The build script refuses to touch a worktree that wasn't created by this script.
 
 ## 2. Google Drive (rclone)
 ```bash
@@ -66,6 +63,8 @@ curl -i -X POST https://<NGROK_DOMAIN>/trigger-apk -H "X-Build-Token: <BUILD_TOK
 
 ## 6. Cliq bot
 Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMAIN`, `GIT_BRANCH` and `ALLOWED_EMAILS` from `config.env` and copies the result to your clipboard. In Cliq, go to **Bots & Tools → your bot → Edit Handlers → Mention Handler → Edit Code**, paste and save. The token only ever lives in `config.env` (and in Cliq). Add the bot to each channel and type `@BuildApk build`.
+
+**Choosing a branch:** `@BuildApk build` builds `GIT_BRANCH` (the default). `@BuildApk build feature/login-fix` builds that branch, as long as it exists on `origin`. The ✅/❌ message names the branch and commit.
 
 ## macOS gotchas
 - **Documents folder access:** the worktree and your main checkout are under `~/Documents`, which macOS protects. LaunchAgents can't read it without permission. Go to **System Settings → Privacy & Security → Full Disk Access** and add `/bin/bash` and `~/development/cliq-apk-bot/.venv/bin/python3` (press ⌘⇧. to see hidden folders in the file picker). Alternatively, put the worktree outside `~/Documents`, but `SYNC_FROM_DIR` still reads from there.

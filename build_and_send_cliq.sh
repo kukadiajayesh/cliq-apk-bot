@@ -22,7 +22,8 @@ export PATH="$JAVA_HOME/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/
 REQUESTER_NAME="${REQUESTER_NAME:-manual run}"
 BUILD_ID="${BUILD_ID:-$(date +%Y%m%d-%H%M%S)}"
 LOG_FILE="$LOG_DIR/build-$BUILD_ID.log"
-PULL_BRANCH="${GIT_PULL_BRANCH:-$GIT_BRANCH}"
+# Branch to build: what the requester asked for, else the default from config.env
+BRANCH="${REQUESTED_BRANCH:-$GIT_BRANCH}"
 
 exec > >(tee -a "$LOG_FILE") 2>&1
 echo "=== Build $BUILD_ID requested by $REQUESTER_NAME in ${REPLY_CHAT_TITLE:-${REPLY_CHAT_ID:-default channel}} at $(date) ==="
@@ -49,7 +50,7 @@ on_error() {
   local rc=$?
   sleep 1   # let tee flush
   local tail_log; tail_log=$(grep -v '^\s*$' "$LOG_FILE" | tail -n 20 | cut -c1-250)
-  post_message "❌ APK build $BUILD_ID FAILED at: $STEP (exit $rc)
+  post_message "❌ APK build $BUILD_ID (${BRANCH:-?}) FAILED at: $STEP (exit $rc)
 Requested by: $REQUESTER_NAME
 \`\`\`
 $tail_log
@@ -59,23 +60,26 @@ Full log on build Mac: $LOG_FILE"
 }
 trap on_error ERR
 
-# ---------- 1. Check branch + pull ----------
-STEP="git branch check"
+# ---------- 1. Check out the requested branch (bot-only worktree) ----------
+STEP="branch check"
 cd "$PROJECT_DIR"
-CURRENT=$(git rev-parse --abbrev-ref HEAD)
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "Worktree has uncommitted changes on '$CURRENT' — refusing to build."; false
+# Safety: only ever force-switch a worktree that was set up for the bot,
+# so a misconfigured PROJECT_DIR can never wipe someone's work.
+OWNER_MARKER="$(git rev-parse --absolute-git-dir)/apk-bot-owned"
+if [ ! -f "$OWNER_MARKER" ]; then
+  echo "$PROJECT_DIR is not marked as the bot's worktree ($OWNER_MARKER missing). See README: 'Create the build worktree'."; false
 fi
-if [ "$CURRENT" != "$GIT_BRANCH" ]; then
-  echo "On '$CURRENT', switching to '$GIT_BRANCH'"
-  git checkout "$GIT_BRANCH"
+if ! git check-ref-format --branch "$BRANCH" >/dev/null 2>&1; then
+  echo "Invalid branch name: $BRANCH"; false
 fi
 
-STEP="git pull $GIT_REMOTE/$PULL_BRANCH"
-git fetch "$GIT_REMOTE" "$PULL_BRANCH"
-git merge --ff-only FETCH_HEAD
+STEP="fetch $GIT_REMOTE/$BRANCH"
+if ! git fetch --no-tags "$GIT_REMOTE" "refs/heads/$BRANCH"; then
+  echo "Branch '$BRANCH' was not found on $GIT_REMOTE."; false
+fi
+git checkout --force --detach FETCH_HEAD
 COMMIT="$(git rev-parse --short HEAD) — $(git log -1 --pretty=%s | cut -c1-80)"
-echo "Building $GIT_BRANCH @ $COMMIT"
+echo "Building $BRANCH @ $COMMIT"
 
 # ---------- 2. Copy gitignored build inputs from the main checkout ----------
 STEP="sync ignored files"
@@ -89,10 +93,15 @@ if [ -n "${SYNC_FROM_DIR:-}" ]; then
       mkdir -p "$(dirname "$PROJECT_DIR/$rel")"
       cp -p "$src" "$PROJECT_DIR/$rel"
     else
-      echo "WARN: $src not found, skipping"
+      echo "Required file missing in $SYNC_FROM_DIR: $rel"; false
     fi
   done
 fi
+STEP="verify build inputs"
+for rel in $SYNC_PATHS; do
+  [ -e "$PROJECT_DIR/$rel" ] || { echo "Missing in build worktree: $rel"; false; }
+done
+echo "All $(echo $SYNC_PATHS | wc -w | tr -d ' ') required config paths present"
 
 # ---------- 3. Build ----------
 STEP="gradle $GRADLE_TASK"
@@ -111,7 +120,7 @@ APK=$(find "$PROJECT_DIR/$APK_SEARCH_DIR" -maxdepth 1 -type f -name '*.apk' -pri
 SIZE=$(stat -f%z "$APK" 2>/dev/null || stat -c%s "$APK")
 SIZE_MB=$(awk "BEGIN{printf \"%.0f\", $SIZE/1048576}")
 SHORT_SHA=$(git rev-parse --short HEAD)
-DRIVE_NAME="mkb-${GIT_BRANCH//\//-}-${SHORT_SHA}-${BUILD_ID}.apk"
+DRIVE_NAME="mkb-${BRANCH//\//-}-${SHORT_SHA}-${BUILD_ID}.apk"
 echo "Built: $APK (${SIZE_MB} MB) -> $DRIVE_NAME"
 
 # ---------- 5. Upload to Google Drive ----------
@@ -131,7 +140,7 @@ fi
 # ---------- 6. Tell the channel ----------
 STEP="post to Cliq"
 post_message "✅ *APK ready* — $GRADLE_TASK
-Branch: $GIT_BRANCH @ $COMMIT
+Branch: $BRANCH @ $COMMIT
 Size: ${SIZE_MB} MB · Requested by: $REQUESTER_NAME
 📥 $LINK"
 

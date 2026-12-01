@@ -10,13 +10,14 @@ BUILD_BRANCH = "__BUILD_BRANCH__";
 allowedEmails = __ALLOWED_EMAILS__;
 
 response = Map();
-text = message.toLowerCase();
+// Drop the bot's own mention ("@BuildApk" contains "build") before looking for keywords
+text = message.toLowerCase().replaceAll("\\{@[^}]*\\}"," ").replaceAll("@buildapk"," ");
 firstName = ifnull(user.get("first_name"),"there");
 
 // 1. Only react to "apk" or "build"
 if(!(text.contains("apk") || text.contains("build")))
 {
-	response.put("text","Hi " + firstName + "! Mention me with *apk* or *build* and I'll build the latest `" + BUILD_BRANCH + "` APK and share a Drive link here.");
+	response.put("text","Hi " + firstName + "! Mention me with *build* and I'll build an APK and share a Drive link here.\nDefault branch: `" + BUILD_BRANCH + "`. Another branch: `@BuildApk build feature/my-branch`");
 	return response;
 }
 
@@ -57,6 +58,11 @@ try
 		detailed:true
 	];
 	code = resp.get("responseCode").toLong();
+	respBody = ifnull(resp.get("responseText"),"{}").toString().toMap();
+	if(respBody != null && respBody.get("branch") != null)
+	{
+		BUILD_BRANCH = respBody.get("branch");
+	}
 }
 catch (e)
 {
@@ -70,7 +76,11 @@ if(code == 202)
 }
 else if(code == 409)
 {
-	response.put("text","⏳ A build is already running. Its Drive link will be posted here when it finishes.");
+	response.put("text","⏳ A build is already running. Please try again when its link is posted.");
+}
+else if(code == 400)
+{
+	response.put("text","🤔 That doesn't look like a valid branch name. Try `@BuildApk build feature/my-branch`.");
 }
 else if(code == 401 || code == 403)
 {

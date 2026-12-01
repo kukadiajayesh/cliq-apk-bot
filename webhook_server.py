@@ -45,6 +45,24 @@ TOKEN = CFG.get("BUILD_TOKEN", "")
 if len(TOKEN) < 32:
     sys.exit("BUILD_TOKEN missing or too short (use: openssl rand -hex 32)")
 ALLOWED = {e.strip().lower() for e in CFG.get("ALLOWED_EMAILS", "").split(",") if e.strip()}
+_KEYWORDS = {"apk", "build"}
+_STOPWORDS = {"for", "on", "from", "of", "the", "please", "pls", "me", "a", "an", "branch",
+              "to", "with", "new", "latest", "debug", "an", "it"}
+_BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)(?!.*@\{)(?!.*\.lock$)[A-Za-z0-9._/-]{1,200}(?<![/.])$")
+
+
+def parse_branch(message: str) -> str:
+    """'@BuildApk build feature/x' -> 'feature/x'; no branch named -> ''."""
+    text = re.sub(r"\{@[^}]*\}", " ", message or "")          # Cliq mention markup
+    tokens = [t.strip(".,;:!?`'\"()[]") for t in text.split()]
+    tokens = [t for t in tokens if t and not t.startswith("@")]  # plain @mentions
+    idx = max((i for i, t in enumerate(tokens) if t.lower() in _KEYWORDS), default=-1)
+    for t in tokens[idx + 1:]:
+        if t.lower() in _STOPWORDS or t.lower() in _KEYWORDS:
+            continue
+        return t if _BRANCH_RE.match(t) else "\x00invalid"
+    return ""
+
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # small JSON only
@@ -99,6 +117,10 @@ def trigger_apk():
     body = request.get_json(silent=True) or {}
     email = _clean(body.get("requester_email"), 200).lower()
     name = _clean(body.get("requester_name")) or email or "unknown"
+    requested = parse_branch(_clean(body.get("message"), 500))
+    if requested == "\x00invalid":
+        return jsonify(error="invalid branch name"), 400
+    branch = requested or CFG.get("GIT_BRANCH", "")
     chat_id = _clean(body.get("chat_id"), 64)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", chat_id or ""):
         chat_id = ""          # unknown/odd id -> build reports to the default channel
@@ -114,12 +136,12 @@ def trigger_apk():
     with _guard:
         active = running_build()
         if active:
-            return jsonify(status="busy", build_id=active[1],
+            return jsonify(status="busy", build_id=active[1], branch=branch,
                            message="A build is already running"), 409
 
         build_id = time.strftime("%Y%m%d-%H%M%S")
         env = dict(os.environ, REQUESTER_NAME=name, REQUESTER_EMAIL=email,
-                   REPLY_CHAT_ID=chat_id, REPLY_CHAT_TITLE=chat_title, REPLY_CHANNEL=channel_name,
+                   REQUESTED_BRANCH=requested, REPLY_CHAT_ID=chat_id, REPLY_CHAT_TITLE=chat_title, REPLY_CHANNEL=channel_name,
                    BUILD_ID=build_id, CONFIG_FILE=str(CONFIG_FILE))
         proc = subprocess.Popen(
             ["/bin/bash", str(SCRIPT)], cwd=str(BASE), env=env,
@@ -129,8 +151,8 @@ def trigger_apk():
         LOCKFILE.write_text(json.dumps({"pid": proc.pid, "build_id": build_id,
                                         "requester": name, "started": time.time()}))
     threading.Thread(target=_reap, args=(proc, build_id), daemon=True).start()
-    print(f"202 build {build_id} for {name} in {chat_title or chat_id or 'default channel'}", flush=True)
-    return jsonify(status="accepted", build_id=build_id), 202
+    print(f"202 build {build_id} of {branch} for {name} in {chat_title or chat_id or 'default channel'}", flush=True)
+    return jsonify(status="accepted", build_id=build_id, branch=branch), 202
 
 
 @app.get("/health")
