@@ -5,10 +5,12 @@
   <key>Label</key><string>com.cliqapk.webhook</string>
   <key>ProgramArguments</key>
   <array>
-    <string>__DIR__/.venv/bin/python</string>
-    <string>__DIR__/webhook_server.py</string>
+    <!-- launchd can't open files under ~/Documents: start bash (Full Disk Access) outside it -->
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>cd "$0" &amp;&amp; exec .venv/bin/python webhook_server.py &gt;&gt;logs/webhook.out.log 2&gt;&gt;logs/webhook.err.log</string>
+    <string>__DIR__</string>
   </array>
-  <key>WorkingDirectory</key><string>__DIR__</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -17,7 +19,7 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>__DIR__/logs/webhook.out.log</string>
-  <key>StandardErrorPath</key><string>__DIR__/logs/webhook.err.log</string>
+  <key>StandardOutPath</key><string>__LOGDIR__/webhook.launchd.log</string>
+  <key>StandardErrorPath</key><string>__LOGDIR__/webhook.launchd.log</string>
 </dict>
 </plist>

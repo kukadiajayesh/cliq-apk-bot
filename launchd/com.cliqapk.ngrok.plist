@@ -18,7 +18,7 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>15</integer>
-  <key>StandardOutPath</key><string>__DIR__/logs/ngrok.out.log</string>
-  <key>StandardErrorPath</key><string>__DIR__/logs/ngrok.err.log</string>
+  <key>StandardOutPath</key><string>__LOGDIR__/ngrok.out.log</string>
+  <key>StandardErrorPath</key><string>__LOGDIR__/ngrok.err.log</string>
 </dict>
 </plist>

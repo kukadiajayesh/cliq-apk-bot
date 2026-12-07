@@ -3,6 +3,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
+LOGDIR="$HOME/Library/Logs/cliq-apk-bot"   # launchd can't write under ~/Documents
 LABELS="com.cliqapk.webhook com.cliqapk.ngrok"
 DOMAIN_ID="gui/$(id -u)"
 
@@ -99,7 +100,7 @@ command -v python3 >/dev/null || { echo "python3 not found: brew install python"
 command -v rclone >/dev/null || { echo "rclone not found: brew install rclone, then rclone config (see README)"; exit 1; }
 [ -n "$CLIQ_WEBHOOK_URL" ] || { echo "Set CLIQ_WEBHOOK_URL in config.env"; exit 1; }
 
-mkdir -p "$DIR/logs" "$DIR/.state" "$AGENTS"
+mkdir -p "$DIR/logs" "$DIR/.state" "$AGENTS" "$LOGDIR"
 chmod +x "$DIR/build_and_send_cliq.sh" "$DIR/webhook_server.py"
 [ -d "$DIR/.venv" ] || python3 -m venv "$DIR/.venv"
 "$DIR/.venv/bin/pip" install -q --upgrade pip
@@ -107,7 +108,7 @@ chmod +x "$DIR/build_and_send_cliq.sh" "$DIR/webhook_server.py"
 
 unload
 for l in $LABELS; do
-  sed -e "s|__DIR__|$DIR|g" -e "s|__HOME__|$HOME|g" -e "s|__NGROK_BIN__|$NGROK_BIN|g" \
+  sed -e "s|__DIR__|$DIR|g" -e "s|__LOGDIR__|$LOGDIR|g" -e "s|__HOME__|$HOME|g" -e "s|__NGROK_BIN__|$NGROK_BIN|g" \
       -e "s|__NGROK_DOMAIN__|$NGROK_DOMAIN|g" -e "s|__PORT__|$LISTEN_PORT|g" \
       "$DIR/launchd/$l.plist" > "$AGENTS/$l.plist"
   plutil -lint "$AGENTS/$l.plist" >/dev/null

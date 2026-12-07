@@ -22,7 +22,7 @@
 ## 1. Create the build worktree
 The bot builds in its own worktree and switches it to whatever branch is requested, so your working checkouts are never touched.
 ```bash
-cd ~/development/cliq-apk-bot && ./setup_worktree.sh
+cd ~/Documents/Workspace/cliq-apk-bot && ./setup_worktree.sh
 ```
 It creates `PROJECT_DIR` (detached at `origin/GIT_BRANCH`), marks it as the bot's, and copies the gitignored build inputs listed in `SYNC_PATHS` from your main checkout (`SYNC_FROM_DIR`): `keystore.properties`, `local.properties` and all six Amplify/AWS config files. The build re-copies them before every build and stops with an error if any is missing. The build script refuses to touch a worktree that wasn't created by this script.
 
@@ -45,7 +45,7 @@ In the channel, go to **Connectors → Incoming Webhook** and generate a `zapike
 
 ## 4. Test the build on its own
 ```bash
-cd ~/development/cliq-apk-bot && chmod +x *.sh
+cd ~/Documents/Workspace/cliq-apk-bot && chmod +x *.sh
 REQUESTER_NAME="manual test" ./build_and_send_cliq.sh
 ```
 
@@ -73,7 +73,7 @@ Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMA
 **Choosing a branch:** `@BuildApk build` builds `GIT_BRANCH` (the default). `@BuildApk do new APK feature/login-fix` (or `@BuildApk build feature/login-fix`) builds that branch, as long as it exists on `origin`. The ✅/❌ message names the branch and commit.
 
 ## macOS gotchas
-- **Documents folder access:** the worktree and your main checkout are under `~/Documents`, which macOS protects. LaunchAgents can't read it without permission. Go to **System Settings → Privacy & Security → Full Disk Access** and add `/bin/bash` and `~/development/cliq-apk-bot/.venv/bin/python3` (press ⌘⇧. to see hidden folders in the file picker). Alternatively, put the worktree outside `~/Documents`, but `SYNC_FROM_DIR` still reads from there.
+- **Documents folder access:** the worktree and your main checkout are under `~/Documents`, which macOS protects. LaunchAgents can't read it without permission. Go to **System Settings → Privacy & Security → Full Disk Access** and add `/bin/bash`, Homebrew's `Python.app` (`/opt/homebrew/Cellar/python@3.x/<version>/Frameworks/Python.framework/Versions/3.x/Resources/Python.app`; add it again after a Python upgrade) and the `ngrok` binary (⌘⇧G in the file picker to paste a path). launchd itself still can't open files under `~/Documents`, so the webhook job starts `/bin/bash` from outside it, and launchd's own logs go to `~/Library/Logs/cliq-apk-bot/`.
 - **SSH for git:** `origin` uses SSH, so your SSH key must work without a prompt. Use `ssh-add --apple-use-keychain ~/.ssh/id_ed25519` once.
 - **Sleep / lid closed:** a sleeping Mac can't build, and the bot replies 😴 (ngrok answers 503). Install the keep-awake helper once:
   ```bash
@@ -81,4 +81,4 @@ Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMA
   sudo ./install.sh keepawake-off   # remove it and restore normal sleep
   ```
   It checks the power source every 30 s and toggles `pmset disablesleep`. Changes are logged to `/Library/Logs/cliq-apk-keepawake.log`. Root runs a root-owned copy in `/Library/Application Support/cliq-apk-bot/`, so re-run `sudo ./install.sh keepawake` after editing `keepawake.sh`.
-- **Logs:** builds write to `logs/build-*.log`, and the services write to `logs/webhook.*.log` and `logs/ngrok.*.log`.
+- **Logs:** builds write to `logs/build-*.log`, the webhook server writes to `logs/webhook.*.log`, and ngrok and launchd startup errors go to `~/Library/Logs/cliq-apk-bot/`.
