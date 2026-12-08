@@ -27,6 +27,7 @@ STATE = BASE / ".state"
 LOCKFILE = STATE / "build.lock"
 QUEUEFILE = STATE / "queue.json"
 MAX_QUEUE = 10
+DEDUP_SECONDS = 30    # Mention + Participation handlers can both fire for one message
 STATE.mkdir(mode=0o700, exist_ok=True)
 
 
@@ -67,6 +68,19 @@ def parse_branch(message: str) -> str:
     return ""
 
 
+def branch_exists(branch: str):
+    """True/False if origin has the branch; None if that couldn't be checked."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", CFG.get("PROJECT_DIR", ""), "ls-remote", "--exit-code", "--heads",
+             CFG.get("GIT_REMOTE", "origin"), f"refs/heads/{branch}"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+            env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, 2: False}.get(r.returncode)
+
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # small JSON only
 
@@ -103,6 +117,7 @@ def _clean(s, limit=120):
 _queue_cv = threading.Condition()
 _queue = []          # list of job dicts, oldest first
 _current = None      # job dict being built, or None
+_recent = {}         # (requester, chat) -> (time, source) of the last request
 
 
 def _save_queue():
@@ -124,6 +139,7 @@ def _run_job(job):
                REQUESTED_BRANCH=job["requested"], REPLY_CHAT_ID=job["chat_id"],
                REPLY_CHAT_TITLE=job["chat_title"], REPLY_CHANNEL=job["channel"],
                BUILD_ID=job["build_id"], WAS_QUEUED="1" if job.get("waited") else "",
+               FALLBACK_FROM=job.get("fallback_from", ""),
                CONFIG_FILE=str(CONFIG_FILE))
     proc = subprocess.Popen(
         ["/bin/bash", str(SCRIPT)], cwd=str(BASE), env=env,
@@ -191,9 +207,30 @@ def trigger_apk():
     body = request.get_json(silent=True) or {}
     email = _clean(body.get("requester_email"), 200).lower()
     name = _clean(body.get("requester_name")) or email or "unknown"
+    # The Mention and Participation handlers can both fire for one Cliq message: the second
+    # one (other source, same person and chat, within DEDUP_SECONDS) gets 200 and stays silent,
+    # whatever the first one's outcome. A repeat from the same source is a real new request.
+    source = _clean(body.get("source"), 20) or "mention"
+    key = (_clean(body.get("requester_id"), 40) or email or name, _clean(body.get("chat_id"), 64))
+    now = time.time()
+    with _queue_cv:
+        for k, (t, _) in list(_recent.items()):
+            if now - t > DEDUP_SECONDS:
+                del _recent[k]
+        prev = _recent.get(key)
+        if prev and prev[1] != source:
+            print(f"200 duplicate {source} request for {name} ignored (already handled via {prev[1]})", flush=True)
+            return jsonify(status="duplicate"), 200
+        _recent[key] = (now, source)
+    # A branch we can't use (bad name, or not on origin) falls back to the default branch
     requested = parse_branch(_clean(body.get("message"), 500))
+    fallback_from = ""
     if requested == "\x00invalid":
-        return jsonify(error="invalid branch name"), 400
+        requested, fallback_from = "", "an invalid branch name"
+    elif requested and requested != CFG.get("GIT_BRANCH", "") and branch_exists(requested) is False:
+        requested, fallback_from = "", requested
+    if fallback_from:
+        print(f"branch {fallback_from!r} not usable; using default {CFG.get('GIT_BRANCH', '')!r}", flush=True)
     branch = requested or CFG.get("GIT_BRANCH", "")
     chat_id = _clean(body.get("chat_id"), 64)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", chat_id or ""):
@@ -202,6 +239,8 @@ def trigger_apk():
     channel_name = _clean(body.get("channel_unique_name"), 100)
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", channel_name or ""):
         channel_name = ""
+    print(f"request from name={name!r} id={_clean(body.get('requester_id'),40)!r} "
+          f"source={_clean(body.get('source'),20) or 'mention'!r} text={_clean(body.get('message'),200)!r}", flush=True)
     print(f"chat info: type={_clean(body.get('chat_type'),20)!r} unique={channel_name!r} "
           f"keys={_clean(body.get('chat_keys'),300)}", flush=True)
     if ALLOWED and email not in ALLOWED:
@@ -210,7 +249,7 @@ def trigger_apk():
     job = {"build_id": time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time()*1000)%1000:03d}",
            "branch": branch, "requested": requested, "name": name, "email": email,
            "chat_id": chat_id, "chat_title": chat_title, "channel": channel_name,
-           "queued_at": time.time()}
+           "fallback_from": fallback_from, "queued_at": time.time()}
     position, job = enqueue(job)
     if position < 0:
         return jsonify(status="queue_full", branch=branch,
@@ -218,8 +257,8 @@ def trigger_apk():
     print(f"202 build {job['build_id']} of {branch} for {name} via "
           f"{_clean(body.get('source'),20) or 'mention'} in {chat_title or chat_id or 'default channel'}"
           f" — position {position}", flush=True)
-    return jsonify(status="accepted" if position == 0 else "queued",
-                   build_id=job["build_id"], branch=branch, position=position), 202
+    return jsonify(status="accepted" if position == 0 else "queued", build_id=job["build_id"],
+                   branch=branch, position=position, fallback_from=fallback_from), 202
 
 
 @app.get("/health")

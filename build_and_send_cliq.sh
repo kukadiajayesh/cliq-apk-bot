@@ -143,9 +143,14 @@ fi
 
 # ---------- 6. Tell the channel ----------
 STEP="post to Cliq"
+NOTE=""
+if [ -n "${FALLBACK_FROM:-}" ]; then
+  NOTE="
+ℹ️ Couldn't find a branch for \"$FALLBACK_FROM\" on $GIT_REMOTE, so this is the default branch."
+fi
 post_message "✅ *APK ready* — $GRADLE_TASK
 Branch: $BRANCH @ $COMMIT
-Size: ${SIZE_MB} MB · Requested by: $REQUESTER_NAME
+Size: ${SIZE_MB} MB · Requested by: $REQUESTER_NAME$NOTE
 📥 $LINK"
 
 # ---------- housekeeping ----------

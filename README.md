@@ -13,7 +13,7 @@
 | `config.env.example` | Settings template (copy to `config.env`, never commit it) |
 | `build_and_send_cliq.sh` | The build + upload + notify pipeline |
 | `webhook_server.py` | `POST /trigger-apk`, `GET /health` |
-| `deluge_bot_participation_handler.dg` | Template for the Participation Handler: builds when someone mentions `MENTION_NAME` with “send/generate/build apk” |
+| `deluge_bot_participation_handler.dg` | Template for the Participation Handler: builds when someone mentions `MENTION_NAME` with “send/generate/build apk”, or mentions `@BuildApk` (needed for users not subscribed to the bot) |
 | `deluge_bot_mention_handler.dg` | Template for the Cliq bot's Mention Handler (no secrets; `./install.sh deluge` fills it) |
 | `setup_worktree.sh` | Creates the bot-only worktree and copies the AWS/keystore files |
 | `keepawake.sh` | Root helper: stay awake with the lid closed only while on AC power |
@@ -68,9 +68,11 @@ Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMA
 
 **Mentioning a person instead of the bot:** with the Participation Handler, `@Jayesh K do new APK` (or *send apk*, *generate apk*, *build apk*, *share apk*…) in any channel the bot belongs to starts a build too; a branch can follow the phrase (`@Jayesh K build apk for develop`). Setup: in **Edit Bot → Channel participation**, tick **Listen to messages** (and **Send messages**), save; set `MENTION_USER_ID` (Cliq profile → User Id) and `MENTION_NAME` in `config.env`; run `./install.sh deluge participation` and paste into **Edit Handlers → Participation Handler → Edit Code**.
 
+**Users not subscribed to the bot:** Cliq only runs the Mention Handler for users subscribed to the bot, so `@BuildApk build` from anyone else is picked up by the Participation Handler instead. When both handlers fire for one message, the webhook answers the second with 200 (same person and chat, other handler, within 30 s) and that handler posts nothing. Install both handlers.
+
 **Queue:** while a build is running, new requests wait in line (up to 10) and run one after another. The bot replies 📋 with the number of builds ahead, posts ▶️ in the channel when a queued build starts, then the ✅ link. Asking again for the same branch in the same channel while it's waiting doesn't add a duplicate. The queue survives `./install.sh restart` (`.state/queue.json`); `/health` lists it.
 
-**Choosing a branch:** `@BuildApk build` builds `GIT_BRANCH` (the default). `@BuildApk do new APK feature/login-fix` (or `@BuildApk build feature/login-fix`) builds that branch, as long as it exists on `origin`. The ✅/❌ message names the branch and commit.
+**Choosing a branch:** `@BuildApk build` builds `GIT_BRANCH` (the default). `@BuildApk do new APK feature/login-fix` (or `@BuildApk build feature/login-fix`) builds that branch. If the word picked as the branch doesn't exist on `origin` (e.g. "do new APK for Reginald") or isn't a valid branch name, the default branch is built instead and the ✅ message says so. The ✅/❌ message names the branch and commit.
 
 ## macOS gotchas
 - **Documents folder access:** the worktree and your main checkout are under `~/Documents`, which macOS protects. LaunchAgents can't read it without permission. Go to **System Settings → Privacy & Security → Full Disk Access** and add `/bin/bash`, Homebrew's `Python.app` (`/opt/homebrew/Cellar/python@3.x/<version>/Frameworks/Python.framework/Versions/3.x/Resources/Python.app`; add it again after a Python upgrade) and the `ngrok` binary (⌘⇧G in the file picker to paste a path). launchd itself still can't open files under `~/Documents`, so the webhook job starts `/bin/bash` from outside it, and launchd's own logs go to `~/Library/Logs/cliq-apk-bot/`.

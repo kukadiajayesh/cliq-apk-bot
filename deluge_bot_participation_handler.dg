@@ -3,7 +3,8 @@
 // and copy the code to your clipboard. Never paste the real BUILD_TOKEN into this file.
 //
 // Starts a build when someone in a channel the bot belongs to mentions __MENTION_NAME__
-// together with a phrase like "do new apk", "send apk", "generate apk" or "build apk".
+// together with a phrase like "do new apk", "send apk", "generate apk" or "build apk",
+// or mentions @BuildApk with "apk"/"build" (covers users not subscribed to the bot).
 // Needs the bot's "Listen to messages" channel-participation setting.
 
 TUNNEL_URL = "https://__NGROK_DOMAIN__/trigger-apk";
@@ -23,24 +24,35 @@ msg = data.get("message");
 rawText = ifnull(msg.get("text"),"");
 text = rawText.toLowerCase();
 
-// 1. Must mention the owner (by user id in the mention markup, or by name)
-mentioned = rawText.contains(MENTION_USER_ID) || msg.toString().contains(MENTION_USER_ID) || text.contains(MENTION_NAME.toLowerCase());
+// 1. Must mention the bot, or the owner (by user id in the mention markup, or by name).
+// Cliq only runs the Mention Handler for users subscribed to the bot, so bot mentions
+// from everyone else are handled here; the webhook drops the duplicate when both fire.
+// The bot shows up in the text ("@BuildApk") or only in the mention data ({@b-...} markup)
+botMentioned = text.contains("buildapk") || msg.toString().toLowerCase().contains("buildapk");
+mentioned = botMentioned || rawText.contains(MENTION_USER_ID) || msg.toString().contains(MENTION_USER_ID) || text.contains(MENTION_NAME.toLowerCase());
 if(!mentioned)
 {
 	return response;
 }
-// Mentions of the bot itself are handled by the Mention Handler (avoid double builds)
-if(text.contains("buildapk"))
-{
-	return response;
-}
-// 2. Must contain one of the phrases
+// 2. Must contain one of the phrases ("apk"/"build" is enough when the bot is mentioned)
 matched = "";
 for each phrase in PHRASES
 {
 	if(matched == "" && text.contains(phrase))
 	{
 		matched = phrase;
+	}
+}
+if(matched == "" && botMentioned)
+{
+	stripped = text.replaceAll("[{]@[^}]*[}]"," ").replaceAll("buildapk"," ");
+	if(stripped.contains("apk") || stripped.contains("build"))
+	{
+		matched = "build";
+		if(!stripped.contains("build"))
+		{
+			matched = "apk";
+		}
 	}
 }
 if(matched == "")
@@ -63,7 +75,14 @@ payload.put("chat_id",chat.get("id"));
 payload.put("chat_title",chat.get("title"));
 payload.put("chat_type",ifnull(chat.get("type"),""));
 payload.put("channel_unique_name",ifnull(chat.get("channel_unique_name"),""));
-payload.put("message",rawText.subString(text.indexOf(matched)));
+if(botMentioned)
+{
+	payload.put("message",rawText);
+}
+else
+{
+	payload.put("message",rawText.subString(text.indexOf(matched)));
+}
 payload.put("source","participation");
 
 hdrs = Map();
@@ -103,6 +122,11 @@ catch (e)
 	code = 0;
 }
 
+if(code == 200)
+{
+	// Duplicate: the Mention Handler already answered this message
+	return response;
+}
 if(code == 202 && queuePos > 0)
 {
 	response.put("text","📋 Queued `" + BUILD_BRANCH + "` for " + firstName + " (" + queuePos + " ahead of it). I'll post here when it starts and when the Drive link is ready.");
