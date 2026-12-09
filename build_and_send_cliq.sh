@@ -82,8 +82,9 @@ if ! git fetch --no-tags "$GIT_REMOTE" "refs/heads/$BRANCH"; then
   echo "Branch '$BRANCH' was not found on $GIT_REMOTE."; false
 fi
 git checkout --force --detach FETCH_HEAD
-COMMIT="$(git rev-parse --short HEAD) — $(git log -1 --pretty=%s | cut -c1-80)"
-echo "Building $BRANCH @ $COMMIT"
+COMMIT_SHA="$(git rev-parse --short HEAD)"
+COMMIT_MSG="$(git log -1 --pretty=%s | cut -c1-100)"
+echo "Building $BRANCH @ $COMMIT_SHA — $COMMIT_MSG"
 
 # ---------- 2. Copy gitignored build inputs from the main checkout ----------
 STEP="sync ignored files"
@@ -148,10 +149,16 @@ if [ -n "${FALLBACK_FROM:-}" ]; then
   NOTE="
 ℹ️ Couldn't find a branch for \"$FALLBACK_FROM\" on $GIT_REMOTE, so this is the default branch."
 fi
-post_message "✅ *APK ready* — $GRADLE_TASK
-Branch: $BRANCH @ $COMMIT
-Size: ${SIZE_MB} MB · Requested by: $REQUESTER_NAME$NOTE
-📥 $LINK"
+post_message "✅ *APK ready* 🤖 — $GRADLE_TASK
+
+🌿 *Branch:* $BRANCH
+🔖 *Commit:* $COMMIT_SHA
+💬 $COMMIT_MSG
+
+📦 *Size:* ${SIZE_MB} MB
+🙋 *Requested by:* $REQUESTER_NAME$NOTE
+
+📥 *Download:* $LINK"
 
 # ---------- housekeeping ----------
 if [ -n "${DRIVE_RETENTION:-}" ]; then
