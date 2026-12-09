@@ -92,6 +92,7 @@ hdrs.put("ngrok-skip-browser-warning","true");
 
 code = 0;
 queuePos = 0;
+progressPosted = false;
 try 
 {
 	resp = invokeurl
@@ -115,6 +116,11 @@ try
 		{
 			queuePos = respBody.get("position").toLong();
 		}
+		// The build Mac already posted the message it keeps updating with progress
+		if(respBody.get("progress_message") == "yes")
+		{
+			progressPosted = true;
+		}
 	}
 }
 catch (e)
@@ -126,6 +132,10 @@ if(code == 200)
 {
 	// Duplicate: the Mention Handler already answered this message
 	return response;
+}
+if(code == 202 && progressPosted)
+{
+	return Map();
 }
 if(code == 202 && queuePos > 0)
 {

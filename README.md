@@ -13,6 +13,7 @@
 | `config.env.example` | Settings template (copy to `config.env`, never commit it) |
 | `build_and_send_cliq.sh` | The build + upload + notify pipeline |
 | `webhook_server.py` | `POST /trigger-apk`, `GET /health` |
+| `cliq.py` | Posts the build's progress message and edits it in place (Cliq OAuth) |
 | `deluge_bot_participation_handler.dg` | Template for the Participation Handler: builds when someone mentions `MENTION_NAME` with “send/generate/build apk”, or mentions `@BuildApk` (needed for users not subscribed to the bot) |
 | `deluge_bot_mention_handler.dg` | Template for the Cliq bot's Mention Handler (no secrets; `./install.sh deluge` fills it) |
 | `setup_worktree.sh` | Creates the bot-only worktree and copies the AWS/keystore files |
@@ -43,6 +44,18 @@ In Google Drive, **share the `MKB-APK-Builds` folder with your team**. The links
 ## 3. Cliq incoming webhook
 In the channel, go to **Connectors → Incoming Webhook** and generate a `zapikey`. Set `CLIQ_WEBHOOK_URL` to the full URL. Use `cliq.zoho.in` if your Zoho account is on the India data centre.
 
+## 3b. Progress in one message (optional)
+With this set up, each build gets **one** Cliq message that is edited as it goes: 📋 queued (position kept up to date) → 🔨 checklist (fetch branch → copy config files → Gradle build with elapsed minutes → upload) → ✅ link or ❌ error. Without it, the bot posts separate messages as before.
+
+The webhook key can't edit messages, so this uses a Zoho OAuth token. Messages are posted as your account, the same as the webhook does now.
+1. Open the API console for your data centre (`https://api-console.zoho.eu` for `cliq.zoho.eu`), then go to **Add Client → Self Client**. Put the Client ID and Client Secret in `config.env` as `ZOHO_CLIENT_ID` / `ZOHO_CLIENT_SECRET`.
+2. Under **Generate Code**, enter the scope `ZohoCliq.Webhooks.CREATE,ZohoCliq.Messages.READ,ZohoCliq.Messages.UPDATE,ZohoCliq.Channels.READ`, choose 10 minutes, and copy the code.
+3. Run `python3 cliq.py auth <code>`. It saves `ZOHO_REFRESH_TOKEN` to `config.env`.
+4. Run `python3 cliq.py test`. It posts a test message to the default channel and edits it.
+5. Run `./install.sh restart`, then re-paste both Deluge handlers (`./install.sh deluge` and `./install.sh deluge participation`) so they stay quiet when the progress message is already posted.
+
+The final ✅/❌ is an edit, so Cliq doesn't send a new notification for it.
+
 ## 4. Test the build on its own
 ```bash
 cd ~/Documents/Workspace/cliq-apk-bot && chmod +x *.sh
@@ -70,7 +83,7 @@ Run `./install.sh deluge`: it fills the template with `BUILD_TOKEN`, `NGROK_DOMA
 
 **Users not subscribed to the bot:** Cliq only runs the Mention Handler for users subscribed to the bot, so `@BuildApk build` from anyone else is picked up by the Participation Handler instead. When both handlers fire for one message, the webhook answers the second with 200 (same person and chat, other handler, within 30 s) and that handler posts nothing. Install both handlers.
 
-**Queue:** while a build is running, new requests wait in line (up to 10) and run one after another. The bot replies 📋 with the number of builds ahead, posts ▶️ in the channel when a queued build starts, then the ✅ link. Asking again for the same branch in the same channel while it's waiting doesn't add a duplicate. The queue survives `./install.sh restart` (`.state/queue.json`); `/health` lists it.
+**Queue:** while a build is running, new requests wait in line (up to 10) and run one after another. The bot replies 📋 with the number of builds ahead, posts ▶️ in the channel when a queued build starts, then the ✅ link. With [progress in one message](#3b-progress-in-one-message-optional), all of this happens in that single edited message. Asking again for the same branch in the same channel while it's waiting doesn't add a duplicate. The queue survives `./install.sh restart` (`.state/queue.json`); `/health` lists it.
 
 **Choosing a branch:** `@BuildApk build` builds `GIT_BRANCH` (the default). `@BuildApk do new APK feature/login-fix` (or `@BuildApk build feature/login-fix`) builds that branch. If the word picked as the branch doesn't exist on `origin` (e.g. "do new APK for Reginald") or isn't a valid branch name, the default branch is built instead and the ✅ message says so. The ✅/❌ message names the branch and commit.
 

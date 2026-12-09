@@ -5,7 +5,9 @@
 - Requires header X-Build-Token matching BUILD_TOKEN (constant-time compare).
 - One build at a time. Further requests wait in a FIFO queue (persisted in
   .state/queue.json, so a restart keeps them) and run one after another.
-- Returns 202 immediately with the queue position; the build reports to Cliq by itself.
+- Returns 202 with the queue position. With Cliq OAuth configured (see cliq.py) it posts one
+  progress message per build, keeps its queue position current, and the build edits that same
+  message as it goes; the Deluge handler then stays silent. Otherwise the handler replies.
 """
 import hmac
 import json
@@ -19,6 +21,8 @@ import time
 from pathlib import Path
 
 from flask import Flask, jsonify, request
+
+from cliq import Cliq
 
 BASE = Path(__file__).resolve().parent
 CONFIG_FILE = Path(os.environ.get("CONFIG_FILE", BASE / "config.env"))
@@ -48,6 +52,8 @@ CFG = load_config(CONFIG_FILE)
 TOKEN = CFG.get("BUILD_TOKEN", "")
 if len(TOKEN) < 32:
     sys.exit("BUILD_TOKEN missing or too short (use: openssl rand -hex 32)")
+CLIQ = Cliq(CFG, timeout=6)   # short: the Deluge handler is waiting for our reply
+_refresh_lock = threading.Lock()
 ALLOWED = {e.strip().lower() for e in CFG.get("ALLOWED_EMAILS", "").split(",") if e.strip()}
 _KEYWORDS = {"apk", "build"}
 _STOPWORDS = {"for", "on", "from", "of", "the", "please", "pls", "me", "a", "an", "branch",
@@ -134,12 +140,52 @@ def _load_queue():
         _queue = []
 
 
+def _queued_text(job, ahead):
+    note = (f"\nℹ️ No branch \"{job['fallback_from']}\" on {CFG.get('GIT_REMOTE', 'origin')}, "
+            "so this will be the default branch.") if job.get("fallback_from") else ""
+    if ahead <= 0:
+        return f"🚀 Building `{job['branch']}` for {job['name']}… this message updates as it goes.{note}"
+    builds = "build" if ahead == 1 else "builds"
+    return (f"📋 Queued `{job['branch']}` for {job['name']}: {ahead} {builds} ahead. "
+            f"This message updates when it starts.{note}")
+
+
+def _announce(job, ahead):
+    """Post the build's progress message; the build script edits it later."""
+    if not CLIQ.enabled:
+        return
+    try:
+        job["progress_chat"], job["progress_msg"] = CLIQ.post(
+            _queued_text(job, ahead), channel=job["channel"], chat_id=job["chat_id"])
+    except Exception as exc:  # fall back to the Deluge handler's reply
+        print(f"could not post progress message: {exc}", flush=True)
+
+
+def _refresh_queued_messages():
+    """Builds moved up the queue: update the position shown in their messages."""
+    with _refresh_lock:   # one refresh at a time, so positions can't land out of order
+        for build_id in [j["build_id"] for j in list(_queue) if j.get("progress_msg")]:
+            with _queue_cv:   # re-check: a build that has started owns its message now
+                idx = next((i for i, j in enumerate(_queue) if j["build_id"] == build_id), -1)
+                if idx < 0:
+                    continue
+                job = _queue[idx]
+                busy = _current is not None or running_build() is not None
+                text = _queued_text(job, idx + (1 if busy else 0))
+            try:
+                CLIQ.edit(job["progress_chat"], job["progress_msg"], text)
+            except Exception as exc:
+                print(f"could not update queued message: {exc}", flush=True)
+
+
 def _run_job(job):
     env = dict(os.environ, REQUESTER_NAME=job["name"], REQUESTER_EMAIL=job["email"],
                REQUESTED_BRANCH=job["requested"], REPLY_CHAT_ID=job["chat_id"],
                REPLY_CHAT_TITLE=job["chat_title"], REPLY_CHANNEL=job["channel"],
                BUILD_ID=job["build_id"], WAS_QUEUED="1" if job.get("waited") else "",
                FALLBACK_FROM=job.get("fallback_from", ""),
+               PROGRESS_CHAT_ID=job.get("progress_chat", ""),
+               PROGRESS_MSG_ID=job.get("progress_msg", ""),
                CONFIG_FILE=str(CONFIG_FILE))
     proc = subprocess.Popen(
         ["/bin/bash", str(SCRIPT)], cwd=str(BASE), env=env,
@@ -166,6 +212,8 @@ def _worker():
                 _queue_cv.wait()
             _current = _queue.pop(0)
             _save_queue()
+        if _queue and CLIQ.enabled:
+            threading.Thread(target=_refresh_queued_messages, daemon=True).start()
         try:
             _run_job(_current)
         except Exception as exc:  # never let the worker die
@@ -177,21 +225,29 @@ def _worker():
 
 
 def enqueue(job):
-    """Add a job; returns (position, job). position 0 = starts now.
+    """Add a job; returns (position, job, is_new). position 0 = starts now.
     The same branch requested again for the same channel while it is still
     waiting is not queued twice."""
     with _queue_cv:
         busy = _current is not None or running_build() is not None
         for i, j in enumerate(_queue):
             if j["branch"] == job["branch"] and j["channel"] == job["channel"] and j["chat_id"] == job["chat_id"]:
-                return i + (1 if busy else 0), j
+                return i + (1 if busy else 0), j, False
         if len(_queue) >= MAX_QUEUE:
-            return -1, None
+            return -1, None, False
+        predicted = len(_queue) + (1 if busy else 0)
+    # Post the progress message before the worker can pick the job up (network: outside the lock)
+    _announce(job, predicted)
+    with _queue_cv:
+        busy = _current is not None or running_build() is not None
         job["waited"] = busy or bool(_queue)
         _queue.append(job)
         _save_queue()
         _queue_cv.notify()
-        return len(_queue) - 1 + (1 if busy else 0), job
+        position = len(_queue) - 1 + (1 if busy else 0)
+    if position != predicted and job.get("progress_msg") and position > 0:
+        threading.Thread(target=_refresh_queued_messages, daemon=True).start()
+    return position, job, True
 
 
 @app.post("/trigger-apk")
@@ -250,15 +306,17 @@ def trigger_apk():
            "branch": branch, "requested": requested, "name": name, "email": email,
            "chat_id": chat_id, "chat_title": chat_title, "channel": channel_name,
            "fallback_from": fallback_from, "queued_at": time.time()}
-    position, job = enqueue(job)
+    position, job, is_new = enqueue(job)
     if position < 0:
         return jsonify(status="queue_full", branch=branch,
                        message=f"{MAX_QUEUE} builds are already waiting"), 429
     print(f"202 build {job['build_id']} of {branch} for {name} via "
           f"{_clean(body.get('source'),20) or 'mention'} in {chat_title or chat_id or 'default channel'}"
           f" — position {position}", flush=True)
+    # progress_message "yes": the progress message is already in the chat, so the handler stays quiet
     return jsonify(status="accepted" if position == 0 else "queued", build_id=job["build_id"],
-                   branch=branch, position=position, fallback_from=fallback_from), 202
+                   branch=branch, position=position, fallback_from=fallback_from,
+                   progress_message="yes" if is_new and job.get("progress_msg") else "no"), 202
 
 
 @app.get("/health")

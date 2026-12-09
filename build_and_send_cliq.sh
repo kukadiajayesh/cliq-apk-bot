@@ -1,6 +1,7 @@
 #!/bin/bash
 # build_and_send_cliq.sh — check branch, pull, build the APK, upload to Google Drive,
 # post the link to a Zoho Cliq channel. Any failure posts an alert to the channel.
+# With Cliq OAuth set up (cliq.py), one message shows the progress and is edited in place.
 # Works with macOS's default bash 3.2. Requester info arrives via env vars
 # REQUESTER_NAME / REQUESTER_EMAIL (set by webhook_server.py), never via argv.
 set -Eeuo pipefail
@@ -45,12 +46,73 @@ post_message() {   # post_message "text" -> the channel that asked, else the def
     -d "$body" "$CLIQ_WEBHOOK_URL" >/dev/null || echo "WARN: could not post to Cliq" >&2
 }
 
+# ---------- progress message (one Cliq message, edited at each stage) ----------
+CLIQ_PY="$SCRIPT_DIR/cliq.py"
+PROGRESS_CHAT_ID="${PROGRESS_CHAT_ID:-}"
+PROGRESS_MSG_ID="${PROGRESS_MSG_ID:-}"
+STAGES=("Fetch branch" "Copy config files" "Gradle build" "Upload to Google Drive")
+STAGE_NOTES=("" "" "" "")
+CUR_STAGE=-1
+TICKER_PID=""
+
+progress_text() {   # progress_text <current stage> [failed]  -> checklist text
+  local i mark note out="🔨 *APK build* · \`$BRANCH\` · for $REQUESTER_NAME"
+  for i in 0 1 2 3; do
+    if [ "$i" -lt "$1" ]; then mark="✅"
+    elif [ "$i" -eq "$1" ]; then mark="${2:+❌}"; mark="${mark:-⏳}"
+    else mark="▫️"; fi
+    note="${STAGE_NOTES[$i]}"
+    out="$out
+$mark ${STAGES[$i]}${note:+ — $note}"
+  done
+  printf '%s' "$out"
+}
+
+edit_progress() {   # edit_progress "text" -> 0 if the progress message was updated
+  [ -n "$PROGRESS_MSG_ID" ] || return 1
+  python3 "$CLIQ_PY" edit "$PROGRESS_CHAT_ID" "$PROGRESS_MSG_ID" "$1" || return 1
+}
+
+stage() {   # stage <index>: mark earlier stages done, this one in progress
+  CUR_STAGE=$1
+  edit_progress "$(progress_text "$CUR_STAGE")" || true
+}
+
+stop_ticker() {
+  # Kill its in-flight edit too, so a stale "Gradle build" update can't land after a later one
+  if [ -n "$TICKER_PID" ]; then
+    pkill -P "$TICKER_PID" 2>/dev/null || true
+    kill "$TICKER_PID" 2>/dev/null || true
+    wait "$TICKER_PID" 2>/dev/null || true
+    TICKER_PID=""
+  fi
+}
+
+finish_message() {   # final ✅/❌ text: replaces the progress message, else a new post
+  stop_ticker
+  edit_progress "$1" || post_message "$1"
+}
+
+# No message from the webhook server (manual run, or its post failed): try to post one now
+if [ -z "$PROGRESS_MSG_ID" ] && [ -f "$CLIQ_PY" ]; then
+  if ids=$(python3 "$CLIQ_PY" post "${REPLY_CHANNEL:-}" "${REPLY_CHAT_ID:-}" "$(progress_text 0)" 2>/dev/null); then
+    IFS=$'\t' read -r PROGRESS_CHAT_ID PROGRESS_MSG_ID <<<"$ids"
+  fi
+fi
+
 STEP="startup"
 on_error() {
   local rc=$?
+  trap - ERR
+  stop_ticker
   sleep 1   # let tee flush
-  local tail_log; tail_log=$(grep -v '^\s*$' "$LOG_FILE" | tail -n 20 | cut -c1-250)
-  post_message "❌ APK build $BUILD_ID (${BRANCH:-?}) FAILED at: $STEP (exit $rc)
+  local tail_log; tail_log=$(grep -v '^\s*$' "$LOG_FILE" | tail -n 20 | cut -c1-200)
+  local checklist=""
+  if [ -n "$PROGRESS_MSG_ID" ] && [ "$CUR_STAGE" -ge 0 ]; then
+    checklist="$(progress_text "$CUR_STAGE" failed)
+"
+  fi
+  finish_message "${checklist}❌ APK build $BUILD_ID (${BRANCH:-?}) FAILED at: $STEP (exit $rc)
 Requested by: $REQUESTER_NAME
 \`\`\`
 $tail_log
@@ -59,8 +121,11 @@ Full log on build Mac: $LOG_FILE"
   exit "$rc"
 }
 trap on_error ERR
+trap stop_ticker EXIT
 
-if [ -n "${WAS_QUEUED:-}" ]; then
+if [ -n "$PROGRESS_MSG_ID" ]; then
+  stage 0
+elif [ -n "${WAS_QUEUED:-}" ]; then
   post_message "▶️ Starting the queued build of \`$BRANCH\` requested by $REQUESTER_NAME. The Drive link follows when it's ready."
 fi
 
@@ -85,9 +150,11 @@ git checkout --force --detach FETCH_HEAD
 COMMIT_SHA="$(git rev-parse --short HEAD)"
 COMMIT_MSG="$(git log -1 --pretty=%s | cut -c1-100)"
 echo "Building $BRANCH @ $COMMIT_SHA — $COMMIT_MSG"
+STAGE_NOTES[0]="$COMMIT_SHA"
 
 # ---------- 2. Copy gitignored build inputs from the main checkout ----------
 STEP="sync ignored files"
+stage 1
 if [ -n "${SYNC_FROM_DIR:-}" ]; then
   for rel in $SYNC_PATHS; do
     src="$SYNC_FROM_DIR/$rel"
@@ -110,12 +177,25 @@ echo "All $(echo $SYNC_PATHS | wc -w | tr -d ' ') required config paths present"
 
 # ---------- 3. Build ----------
 STEP="gradle $GRADLE_TASK"
+stage 2
 MARKER="$STATE_DIR/build-start-marker"; touch "$MARKER"
+GRADLE_START=$(date +%s)
+if [ -n "$PROGRESS_MSG_ID" ]; then   # show the elapsed time while Gradle runs
+  ( trap - ERR
+    while sleep 60 && kill -0 $$ 2>/dev/null; do   # stop if the build script is gone
+      STAGE_NOTES[2]="$(( ($(date +%s) - GRADLE_START) / 60 )) min"
+      edit_progress "$(progress_text 2)" >/dev/null 2>&1 || true
+    done ) &
+  TICKER_PID=$!
+fi
 # shellcheck disable=SC2086
 ./gradlew $GRADLE_TASK $GRADLE_ARGS
+stop_ticker
+STAGE_NOTES[2]="$(( ($(date +%s) - GRADLE_START) / 60 )) min"
 
 # ---------- 4. Find the fresh APK ----------
 STEP="locate APK"
+stage 3
 # Gradle succeeded, so the APK in the output dir is current even when every task was
 # UP-TO-DATE (Gradle then leaves the file untouched, so don't require it to be newer).
 APK=$(find "$PROJECT_DIR/$APK_SEARCH_DIR" -maxdepth 1 -type f -name '*.apk' -print0 2>/dev/null \
@@ -130,6 +210,8 @@ echo "Built: $APK (${SIZE_MB} MB) -> $DRIVE_NAME"
 
 # ---------- 5. Upload to Google Drive ----------
 STEP="Google Drive upload"
+STAGE_NOTES[3]="${SIZE_MB} MB"
+stage 3   # refresh the note with the size
 DEST="$RCLONE_REMOTE:$DRIVE_FOLDER/$DRIVE_NAME"
 rclone copyto "$APK" "$DEST" --drive-chunk-size 64M --retries 3 --stats-one-line --stats 30s
 
@@ -149,7 +231,7 @@ if [ -n "${FALLBACK_FROM:-}" ]; then
   NOTE="
 ℹ️ Couldn't find a branch for \"$FALLBACK_FROM\" on $GIT_REMOTE, so this is the default branch."
 fi
-post_message "✅ *APK ready* 🤖 — $GRADLE_TASK
+finish_message "✅ *APK ready* 🤖 — $GRADLE_TASK
 
 🌿 *Branch:* $BRANCH
 🔖 *Commit:* $COMMIT_SHA
